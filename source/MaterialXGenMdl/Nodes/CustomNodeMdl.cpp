@@ -147,7 +147,7 @@ void CustomCodeNodeMdl::initializeFunctionCallTemplateString(const MdlSyntax& sy
 
     // Function parameters
     string delim = EMPTY_STRING;
-    for (const InputPtr& input : nodeDef.getInputs())
+    for (const InputPtr& input : nodeDef.getActiveInputs())
     {
         string inputName = modifyPortName(input->getName(), syntax);
         _functionSource += delim + inputName + ": {{" + input->getName() + "}}";
@@ -160,9 +160,11 @@ void CustomCodeNodeMdl::initializeFunctionCallTemplateString(const MdlSyntax& sy
 
 void CustomCodeNodeMdl::initializeOutputDefaults(const MdlSyntax&, const NodeDef& nodeDef)
 {
-    for (const OutputPtr& output : nodeDef.getOutputs())
+    // Store defaults by output name, including inherited outputs, so that lookups
+    // remain valid independent of the number and order of outputs on the shader node.
+    for (const OutputPtr& output : nodeDef.getActiveOutputs())
     {
-        _outputDefaults.push_back(output->getValue());
+        _outputDefaults[output->getName()] = output->getValue();
     }
 }
 
@@ -186,18 +188,19 @@ void CustomCodeNodeMdl::emitFunctionDefinition(const ShaderNode& node, GenContex
         string default_value;
     };
     vector<Field> outputs;
-    size_t i = 0;
     for (const ShaderOutput* output : node.getOutputs())
     {
         string name = modifyPortName(output->getName(), syntax);
         TypeDesc type = output->getType();
-        const ValuePtr defaultValue = _outputDefaults[i];
+        // Outputs without a stored default, such as the implicit output of a nodedef,
+        // fall back to the default value of their type.
+        const auto it = _outputDefaults.find(output->getName());
+        const ValuePtr defaultValue = (it != _outputDefaults.end()) ? it->second : nullptr;
         outputs.push_back({
             name,
             syntax.getTypeName(type),
             defaultValue ? syntax.getValue(type, *defaultValue.get()) : syntax.getDefaultValue(type)
         });
-        ++i;
     }
 
     size_t numOutputs = node.getOutputs().size();

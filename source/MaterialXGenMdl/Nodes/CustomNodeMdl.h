@@ -43,7 +43,7 @@ class MX_GENMDL_API CustomCodeNodeMdl : public SourceCodeNodeMdl
     /// Keep track of the default values needed for the inline `sourcecode` case.
     void initializeOutputDefaults(const MdlSyntax& syntax, const NodeDef& node);
 
-    std::vector<ValuePtr> _outputDefaults; ///< store default values of the node definition
+    std::unordered_map<string, ValuePtr> _outputDefaults; ///< store default values of the node definition, keyed by output name
 
     bool _useExternalSourceCode; // Indicates that `file` and `function` are used by this node implementation
     string _inlineFunctionName; // Name of the functionDefinition to emit

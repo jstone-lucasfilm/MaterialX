@@ -17,6 +17,7 @@
 #include <MaterialXGenShader/DefaultColorManagementSystem.h>
 #include <MaterialXGenShader/Exception.h>
 #include <MaterialXGenShader/GenContext.h>
+#include <MaterialXGenShader/Shader.h>
 #include <MaterialXGenShader/Util.h>
 
 
@@ -237,6 +238,65 @@ TEST_CASE("GenShader: TypeDef Shadowing Rejection", "[genmdl]")
     mx::StructTypeSyntaxPtr structSyntax = syntax->createStructSyntax("unique_struct_name", "", "", "", "");
     mx::ValuePtr floatValue = mx::Value::createValue<float>(1.5f);
     REQUIRE_THROWS_AS(structSyntax->getValue(*floatValue, false), mx::ExceptionTypeError);
+}
+
+TEST_CASE("GenShader: MDL Custom Node Outputs", "[genmdl]")
+{
+    mx::FileSearchPath searchPath = mx::getDefaultDataSearchPath();
+    mx::DocumentPtr libraries = mx::createDocument();
+    mx::loadLibraries({ "libraries" }, searchPath, libraries);
+
+    // Generate a shader for an inline source code node, where the outputs of the
+    // nodedef differ from its direct output children.
+    auto generate = [&](const std::string& xml)
+    {
+        mx::DocumentPtr doc = mx::createDocument();
+        mx::readFromXmlString(doc, xml);
+        doc->importLibrary(libraries);
+
+        mx::GenContext context(mx::MdlShaderGenerator::create());
+        context.registerSourceCodeSearchPath(searchPath);
+        context.getShaderGenerator().registerTypeDefs(doc);
+
+        mx::OutputPtr output = doc->getOutput("result");
+        REQUIRE(output);
+        mx::ShaderPtr shader = context.getShaderGenerator().generate(output->getName(), output, context);
+        REQUIRE(shader);
+        return shader->getSourceCode();
+    };
+
+    // A nodedef with an implicit output, which has no output child element.
+    const std::string implicitOutput = generate(R"(<materialx version="1.39">
+      <nodedef name="ND_custom_implicit" node="custom_implicit">
+        <input name="in" type="color3" value="0.5, 0.5, 0.5" />
+      </nodedef>
+      <implementation name="IM_custom_implicit_genmdl" nodedef="ND_custom_implicit" target="genmdl" sourcecode="mxp_in" />
+      <custom_implicit name="custom1" type="color3" />
+      <output name="result" type="color3" nodename="custom1" />
+    </materialx>)");
+    REQUIRE(implicitOutput.find("ND_custom_implicit") != std::string::npos);
+
+    // A nodedef that inherits an input and an output from another nodedef.
+    const std::string inheritedOutput = generate(R"(<materialx version="1.39">
+      <nodedef name="ND_custom_base" node="custom_base">
+        <input name="in1" type="float" value="0.5" />
+        <output name="out1" type="float" value="0.25" />
+      </nodedef>
+      <nodedef name="ND_custom_derived" node="custom_derived" inherit="ND_custom_base">
+        <input name="in2" type="float" value="0.5" />
+        <output name="out2" type="float" value="0.75" />
+      </nodedef>
+      <implementation name="IM_custom_derived_genmdl" nodedef="ND_custom_derived" target="genmdl" sourcecode="mxp_out1 = mxp_in1; mxp_out2 = mxp_in2;" />
+      <custom_derived name="custom1" type="multioutput">
+        <output name="out1" type="float" />
+        <output name="out2" type="float" />
+      </custom_derived>
+      <output name="result" type="float" nodename="custom1" output="out2" />
+    </materialx>)");
+    REQUIRE(inheritedOutput.find("float mxp_out1 = 0.25") != std::string::npos);
+    REQUIRE(inheritedOutput.find("float mxp_out2 = 0.75") != std::string::npos);
+    REQUIRE(inheritedOutput.find("mxp_in1: ") != std::string::npos);
+    REQUIRE(inheritedOutput.find("mxp_in2: ") != std::string::npos);
 }
 
 TEST_CASE("GenShader: MDL Implementation Check", "[genmdl]")
