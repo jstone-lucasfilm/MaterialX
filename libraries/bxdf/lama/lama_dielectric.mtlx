@@ -179,10 +179,14 @@
     </dielectric_bsdf>
 
     <!-- BSDF -->
-    <layer name="dielectric_bsdf" type="BSDF">
-      <input name="top" type="BSDF" nodename="reflection_bsdf" />
-      <input name="base" type="BSDF" nodename="transmission_layer" />
-    </layer>
+    <!-- One interface, as Lama's dielectric is: reflection takes F and
+         transmission 1 - F, each with its own tint. The two lobes are summed
+         rather than layered, since each already applies the Fresnel term, and
+         layering would charge the transmitted light 1 - F twice. -->
+    <add name="dielectric_bsdf" type="BSDF">
+      <input name="in1" type="BSDF" nodename="reflection_bsdf" />
+      <input name="in2" type="BSDF" nodename="transmission_layer" />
+    </add>
 
     <!-- Output -->
     <output name="out" type="BSDF" nodename="dielectric_bsdf" />
