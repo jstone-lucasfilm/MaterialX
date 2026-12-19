@@ -32,9 +32,494 @@
     <output name="out" type="BSDF" />
   </nodedef>
 
+  <!--
+    Helper: the medium's mean free path per unit diffuse mean free path, for isotropic
+    scattering, as Lama's path-traced subsurface reads its radius under the Pixar
+    albedo inversion (Wrenninge et al. 2017): k = sqrt(3 (1 - alpha')), where alpha'
+    is the reduced albedo whose dipole diffuse reflectance (Jensen et al. 2001) is the
+    surface albedo,
+
+      albedo = 1/2 alpha' (1 + exp(-(4A/3) k)) exp(-k),
+
+    with the internal reflection parameter A = (1 + F_dr) / (1 - F_dr) and F_dr the
+    rational fit to the diffuse Fresnel reflectance in the index. Lama evaluates the
+    dipole at index 1.5 whatever sssIOR is (sssIOR sets only the walk's internal
+    reflection where it leaves the surface), so the ior input defaults to 1.5. Lama
+    solves for alpha' by twelve bisection steps; here two Newton steps on k from a
+    start pinned at both ends (k = sqrt(3) at albedo 0, slope -2 / (4A/3 + 2) at
+    albedo 1) reach the root to within 2e-3 over indices 1 to 2 (2e-5 at 1.5), and the
+    root is then quantized to the bisection's last midpoint, as Lama returns it.
+    Albedos of 0.995 and above take Lama's alpha' of 0.999999.
+  -->
+  <nodedef name="ND_lama_sss_dipole_vector3" node="lama_sss_dipole" nodegroup="pbr" version="1.0" isdefaultversion="true"
+           doc="Medium mean free path per unit diffuse mean free path under the Pixar dipole albedo inversion, for isotropic scattering.">
+    <input name="albedo" type="vector3" value="0.18, 0.18, 0.18" doc="Surface (multiple-scattering) albedo, per channel." />
+    <input name="ior" type="float" value="1.5" uimin="1.0" doc="Index the dipole's internal reflection is computed at." />
+    <output name="out" type="vector3" />
+  </nodedef>
+
+  <nodegraph name="IMPL_lama_sss_dipole_vector3" nodedef="ND_lama_sss_dipole_vector3">
+
+    <!-- 4A/3 from the index: F_dr = -1.440/eta^2 + 0.710/eta + 0.668 + 0.0636 eta -->
+    <max name="eta" type="float">
+      <input name="in1" type="float" interfacename="ior" />
+      <input name="in2" type="float" value="1.0" />
+    </max>
+    <divide name="etaInverse" type="float">
+      <input name="in1" type="float" value="1.0" />
+      <input name="in2" type="float" nodename="eta" />
+    </divide>
+    <multiply name="fdrQuadratic" type="float">
+      <input name="in1" type="float" nodename="etaInverse" />
+      <input name="in2" type="float" value="-1.440" />
+    </multiply>
+    <add name="fdrLinear" type="float">
+      <input name="in1" type="float" nodename="fdrQuadratic" />
+      <input name="in2" type="float" value="0.710" />
+    </add>
+    <multiply name="fdrInverseTerms" type="float">
+      <input name="in1" type="float" nodename="fdrLinear" />
+      <input name="in2" type="float" nodename="etaInverse" />
+    </multiply>
+    <multiply name="fdrEtaTerm" type="float">
+      <input name="in1" type="float" nodename="eta" />
+      <input name="in2" type="float" value="0.0636" />
+    </multiply>
+    <add name="fdrVarying" type="float">
+      <input name="in1" type="float" nodename="fdrInverseTerms" />
+      <input name="in2" type="float" nodename="fdrEtaTerm" />
+    </add>
+    <add name="fdr" type="float">
+      <input name="in1" type="float" nodename="fdrVarying" />
+      <input name="in2" type="float" value="0.668" />
+    </add>
+    <add name="onePlusFdr" type="float">
+      <input name="in1" type="float" nodename="fdr" />
+      <input name="in2" type="float" value="1.0" />
+    </add>
+    <subtract name="oneMinusFdr" type="float">
+      <input name="in1" type="float" value="1.0" />
+      <input name="in2" type="float" nodename="fdr" />
+    </subtract>
+    <divide name="internalReflection" type="float">
+      <input name="in1" type="float" nodename="onePlusFdr" />
+      <input name="in2" type="float" nodename="oneMinusFdr" />
+    </divide>
+    <multiply name="fourThirdsA" type="float">
+      <input name="in1" type="float" nodename="internalReflection" />
+      <input name="in2" type="float" value="1.333333333" />
+    </multiply>
+    <multiply name="negB" type="float">
+      <input name="in1" type="float" nodename="fourThirdsA" />
+      <input name="in2" type="float" value="-1.0" />
+    </multiply>
+
+    <!-- The start: k0 = sqrt(3) (1 - a) / (1 + P a), P = sqrt(3)/2 (4A/3 + 2) - 1 -->
+    <clamp name="albedoClamped" type="vector3">
+      <input name="in" type="vector3" interfacename="albedo" />
+      <input name="low" type="float" value="0.0" />
+      <input name="high" type="float" value="1.0" />
+    </clamp>
+    <multiply name="twoAlbedo" type="vector3">
+      <input name="in1" type="vector3" nodename="albedoClamped" />
+      <input name="in2" type="float" value="2.0" />
+    </multiply>
+    <add name="fourThirdsAPlusTwo" type="float">
+      <input name="in1" type="float" nodename="fourThirdsA" />
+      <input name="in2" type="float" value="2.0" />
+    </add>
+    <multiply name="startPole" type="float">
+      <input name="in1" type="float" nodename="fourThirdsAPlusTwo" />
+      <input name="in2" type="float" value="0.866025404" />
+    </multiply>
+    <subtract name="startCoefficient" type="float">
+      <input name="in1" type="float" nodename="startPole" />
+      <input name="in2" type="float" value="1.0" />
+    </subtract>
+    <subtract name="oneMinusAlbedo" type="vector3">
+      <input name="in1" type="vector3" value="1.0, 1.0, 1.0" />
+      <input name="in2" type="vector3" nodename="albedoClamped" />
+    </subtract>
+    <multiply name="startNumerator" type="vector3">
+      <input name="in1" type="vector3" nodename="oneMinusAlbedo" />
+      <input name="in2" type="float" value="1.732050808" />
+    </multiply>
+    <multiply name="startAlbedoTerm" type="vector3">
+      <input name="in1" type="vector3" nodename="albedoClamped" />
+      <input name="in2" type="float" nodename="startCoefficient" />
+    </multiply>
+    <add name="startDenominator" type="vector3">
+      <input name="in1" type="vector3" nodename="startAlbedoTerm" />
+      <input name="in2" type="float" value="1.0" />
+    </add>
+    <divide name="s_0" type="vector3">
+      <input name="in1" type="vector3" nodename="startNumerator" />
+      <input name="in2" type="vector3" nodename="startDenominator" />
+    </divide>
+
+    <!-- Newton step 1: s += g(s) / (e^-s ((2/3) s q + B p e2 + p q)), with
+         g(s) = p q e^-s - 2a, p = 1 - s^2/3, q = 1 + e2, e2 = e^-Bs -->
+    <multiply name="negS_1" type="vector3">
+      <input name="in1" type="vector3" nodename="s_0" />
+      <input name="in2" type="float" value="-1.0" />
+    </multiply>
+    <exp name="e1_1" type="vector3">
+      <input name="in" type="vector3" nodename="negS_1" />
+    </exp>
+    <multiply name="negBS_1" type="vector3">
+      <input name="in1" type="vector3" nodename="s_0" />
+      <input name="in2" type="float" nodename="negB" />
+    </multiply>
+    <exp name="e2_1" type="vector3">
+      <input name="in" type="vector3" nodename="negBS_1" />
+    </exp>
+    <multiply name="sSquared_1" type="vector3">
+      <input name="in1" type="vector3" nodename="s_0" />
+      <input name="in2" type="vector3" nodename="s_0" />
+    </multiply>
+    <multiply name="sSquaredThird_1" type="vector3">
+      <input name="in1" type="vector3" nodename="sSquared_1" />
+      <input name="in2" type="float" value="0.333333333" />
+    </multiply>
+    <subtract name="p_1" type="vector3">
+      <input name="in1" type="vector3" value="1.0, 1.0, 1.0" />
+      <input name="in2" type="vector3" nodename="sSquaredThird_1" />
+    </subtract>
+    <add name="q_1" type="vector3">
+      <input name="in1" type="vector3" nodename="e2_1" />
+      <input name="in2" type="float" value="1.0" />
+    </add>
+    <multiply name="pq_1" type="vector3">
+      <input name="in1" type="vector3" nodename="p_1" />
+      <input name="in2" type="vector3" nodename="q_1" />
+    </multiply>
+    <multiply name="reflectance_1" type="vector3">
+      <input name="in1" type="vector3" nodename="pq_1" />
+      <input name="in2" type="vector3" nodename="e1_1" />
+    </multiply>
+    <subtract name="residual_1" type="vector3">
+      <input name="in1" type="vector3" nodename="reflectance_1" />
+      <input name="in2" type="vector3" nodename="twoAlbedo" />
+    </subtract>
+    <multiply name="sq_1" type="vector3">
+      <input name="in1" type="vector3" nodename="s_0" />
+      <input name="in2" type="vector3" nodename="q_1" />
+    </multiply>
+    <multiply name="slopeS_1" type="vector3">
+      <input name="in1" type="vector3" nodename="sq_1" />
+      <input name="in2" type="float" value="0.666666667" />
+    </multiply>
+    <multiply name="pe2_1" type="vector3">
+      <input name="in1" type="vector3" nodename="p_1" />
+      <input name="in2" type="vector3" nodename="e2_1" />
+    </multiply>
+    <multiply name="slopeB_1" type="vector3">
+      <input name="in1" type="vector3" nodename="pe2_1" />
+      <input name="in2" type="float" nodename="fourThirdsA" />
+    </multiply>
+    <add name="slopeSB_1" type="vector3">
+      <input name="in1" type="vector3" nodename="slopeS_1" />
+      <input name="in2" type="vector3" nodename="slopeB_1" />
+    </add>
+    <add name="slopeSum_1" type="vector3">
+      <input name="in1" type="vector3" nodename="slopeSB_1" />
+      <input name="in2" type="vector3" nodename="pq_1" />
+    </add>
+    <multiply name="slope_1" type="vector3">
+      <input name="in1" type="vector3" nodename="slopeSum_1" />
+      <input name="in2" type="vector3" nodename="e1_1" />
+    </multiply>
+    <divide name="newtonStep_1" type="vector3">
+      <input name="in1" type="vector3" nodename="residual_1" />
+      <input name="in2" type="vector3" nodename="slope_1" />
+    </divide>
+    <add name="sUnclamped_1" type="vector3">
+      <input name="in1" type="vector3" nodename="s_0" />
+      <input name="in2" type="vector3" nodename="newtonStep_1" />
+    </add>
+    <clamp name="s_1" type="vector3">
+      <input name="in" type="vector3" nodename="sUnclamped_1" />
+      <input name="low" type="float" value="0.0" />
+      <input name="high" type="float" value="1.732050808" />
+    </clamp>
+
+    <!-- Newton step 2: s += g(s) / (e^-s ((2/3) s q + B p e2 + p q)), with
+         g(s) = p q e^-s - 2a, p = 1 - s^2/3, q = 1 + e2, e2 = e^-Bs -->
+    <multiply name="negS_2" type="vector3">
+      <input name="in1" type="vector3" nodename="s_1" />
+      <input name="in2" type="float" value="-1.0" />
+    </multiply>
+    <exp name="e1_2" type="vector3">
+      <input name="in" type="vector3" nodename="negS_2" />
+    </exp>
+    <multiply name="negBS_2" type="vector3">
+      <input name="in1" type="vector3" nodename="s_1" />
+      <input name="in2" type="float" nodename="negB" />
+    </multiply>
+    <exp name="e2_2" type="vector3">
+      <input name="in" type="vector3" nodename="negBS_2" />
+    </exp>
+    <multiply name="sSquared_2" type="vector3">
+      <input name="in1" type="vector3" nodename="s_1" />
+      <input name="in2" type="vector3" nodename="s_1" />
+    </multiply>
+    <multiply name="sSquaredThird_2" type="vector3">
+      <input name="in1" type="vector3" nodename="sSquared_2" />
+      <input name="in2" type="float" value="0.333333333" />
+    </multiply>
+    <subtract name="p_2" type="vector3">
+      <input name="in1" type="vector3" value="1.0, 1.0, 1.0" />
+      <input name="in2" type="vector3" nodename="sSquaredThird_2" />
+    </subtract>
+    <add name="q_2" type="vector3">
+      <input name="in1" type="vector3" nodename="e2_2" />
+      <input name="in2" type="float" value="1.0" />
+    </add>
+    <multiply name="pq_2" type="vector3">
+      <input name="in1" type="vector3" nodename="p_2" />
+      <input name="in2" type="vector3" nodename="q_2" />
+    </multiply>
+    <multiply name="reflectance_2" type="vector3">
+      <input name="in1" type="vector3" nodename="pq_2" />
+      <input name="in2" type="vector3" nodename="e1_2" />
+    </multiply>
+    <subtract name="residual_2" type="vector3">
+      <input name="in1" type="vector3" nodename="reflectance_2" />
+      <input name="in2" type="vector3" nodename="twoAlbedo" />
+    </subtract>
+    <multiply name="sq_2" type="vector3">
+      <input name="in1" type="vector3" nodename="s_1" />
+      <input name="in2" type="vector3" nodename="q_2" />
+    </multiply>
+    <multiply name="slopeS_2" type="vector3">
+      <input name="in1" type="vector3" nodename="sq_2" />
+      <input name="in2" type="float" value="0.666666667" />
+    </multiply>
+    <multiply name="pe2_2" type="vector3">
+      <input name="in1" type="vector3" nodename="p_2" />
+      <input name="in2" type="vector3" nodename="e2_2" />
+    </multiply>
+    <multiply name="slopeB_2" type="vector3">
+      <input name="in1" type="vector3" nodename="pe2_2" />
+      <input name="in2" type="float" nodename="fourThirdsA" />
+    </multiply>
+    <add name="slopeSB_2" type="vector3">
+      <input name="in1" type="vector3" nodename="slopeS_2" />
+      <input name="in2" type="vector3" nodename="slopeB_2" />
+    </add>
+    <add name="slopeSum_2" type="vector3">
+      <input name="in1" type="vector3" nodename="slopeSB_2" />
+      <input name="in2" type="vector3" nodename="pq_2" />
+    </add>
+    <multiply name="slope_2" type="vector3">
+      <input name="in1" type="vector3" nodename="slopeSum_2" />
+      <input name="in2" type="vector3" nodename="e1_2" />
+    </multiply>
+    <divide name="newtonStep_2" type="vector3">
+      <input name="in1" type="vector3" nodename="residual_2" />
+      <input name="in2" type="vector3" nodename="slope_2" />
+    </divide>
+    <add name="sUnclamped_2" type="vector3">
+      <input name="in1" type="vector3" nodename="s_1" />
+      <input name="in2" type="vector3" nodename="newtonStep_2" />
+    </add>
+    <clamp name="s_2" type="vector3">
+      <input name="in" type="vector3" nodename="sUnclamped_2" />
+      <input name="low" type="float" value="0.0" />
+      <input name="high" type="float" value="1.732050808" />
+    </clamp>
+
+    <!-- alpha' = 1 - k^2/3, quantized to the bisection's twelfth midpoint:
+         floor(2048 alpha') / 2048 + 1/4096 -->
+    <multiply name="kSquared" type="vector3">
+      <input name="in1" type="vector3" nodename="s_2" />
+      <input name="in2" type="vector3" nodename="s_2" />
+    </multiply>
+    <multiply name="kSquaredThird" type="vector3">
+      <input name="in1" type="vector3" nodename="kSquared" />
+      <input name="in2" type="float" value="0.333333333" />
+    </multiply>
+    <subtract name="reducedAlbedo" type="vector3">
+      <input name="in1" type="vector3" value="1.0, 1.0, 1.0" />
+      <input name="in2" type="vector3" nodename="kSquaredThird" />
+    </subtract>
+    <multiply name="reducedAlbedoSteps" type="vector3">
+      <input name="in1" type="vector3" nodename="reducedAlbedo" />
+      <input name="in2" type="float" value="2048.0" />
+    </multiply>
+    <floor name="reducedAlbedoStepFloor" type="vector3">
+      <input name="in" type="vector3" nodename="reducedAlbedoSteps" />
+    </floor>
+    <multiply name="reducedAlbedoLow" type="vector3">
+      <input name="in1" type="vector3" nodename="reducedAlbedoStepFloor" />
+      <input name="in2" type="float" value="0.00048828125" />
+    </multiply>
+    <add name="reducedAlbedoMidpoint" type="vector3">
+      <input name="in1" type="vector3" nodename="reducedAlbedoLow" />
+      <input name="in2" type="float" value="0.000244140625" />
+    </add>
+
+    <!-- Lama's white clamp: albedo >= 0.995 takes alpha' = 0.999999 -->
+    <add name="albedoWhiteOffset" type="vector3">
+      <input name="in1" type="vector3" interfacename="albedo" />
+      <input name="in2" type="float" value="0.005" />
+    </add>
+    <clamp name="albedoWhiteClamped" type="vector3">
+      <input name="in" type="vector3" nodename="albedoWhiteOffset" />
+      <input name="low" type="float" value="0.0" />
+      <input name="high" type="float" value="1.0" />
+    </clamp>
+    <floor name="albedoWhite" type="vector3">
+      <input name="in" type="vector3" nodename="albedoWhiteClamped" />
+    </floor>
+    <mix name="reducedAlbedoFinal" type="vector3">
+      <input name="fg" type="vector3" value="0.999999, 0.999999, 0.999999" />
+      <input name="bg" type="vector3" nodename="reducedAlbedoMidpoint" />
+      <input name="mix" type="vector3" nodename="albedoWhite" />
+    </mix>
+
+    <!-- k = sqrt(3 (1 - alpha')) -->
+    <subtract name="oneMinusReducedAlbedo" type="vector3">
+      <input name="in1" type="vector3" value="1.0, 1.0, 1.0" />
+      <input name="in2" type="vector3" nodename="reducedAlbedoFinal" />
+    </subtract>
+    <multiply name="threeOneMinusReducedAlbedo" type="vector3">
+      <input name="in1" type="vector3" nodename="oneMinusReducedAlbedo" />
+      <input name="in2" type="float" value="3.0" />
+    </multiply>
+    <sqrt name="dipoleScale" type="vector3">
+      <input name="in" type="vector3" nodename="threeOneMinusReducedAlbedo" />
+    </sqrt>
+
+    <output name="out" type="vector3" nodename="dipoleScale" />
+
+  </nodegraph>
+
+  <!--
+    Helper: the random walk's mean free path per unit radius for a diffusion lobe
+    (sssMode 2 or 3). Lama renders those with Christensen and Burley's normalized
+    diffusion profile (2015), R(r) = A s (exp(-s r / l) + exp(-s r / 3l)) / (8 pi l r),
+    with their fitted scaling s = 3.5 + 100 (A - 0.33)^4 for a diffuse mean free path
+    (radiusType 0) and s = 1.85 - A + 7 |A - 0.8|^3 for a mean free path
+    (radiusType 1), whose mean exit radius is 2.5 l / s.
+    A walk cannot take that profile, so the helper picks the mean free path whose walk
+    spreads as far on average: 2.5 / (s m(A)), with m(A) the mean exit radius of an
+    index-matched, isotropic walk under a normal-incidence beam, per mean free path,
+    at Chiang's single-scatter albedo for A. m is fit to Monte Carlo as
+    (0.4736 + 0.9414 A) / (1 - 0.6500 A), within 2% over albedos 0 to 0.995.
+  -->
+  <nodedef name="ND_lama_sss_diffusion_vector3" node="lama_sss_diffusion" nodegroup="pbr" version="1.0" isdefaultversion="true"
+           doc="Random-walk mean free path per unit radius that spreads as far on average as the Burley diffusion profile of a Lama diffusion lobe.">
+    <input name="albedo" type="vector3" value="0.18, 0.18, 0.18" doc="Surface (multiple-scattering) albedo, per channel." />
+    <input name="radiusType" type="integer" uniform="true" enum="Diffuse mean free path,Mean free path" enumvalues="0,1" value="0"
+           doc="Whether the radius is a diffuse mean free path (sssMode 2) or a mean free path (sssMode 3)." />
+    <output name="out" type="vector3" />
+  </nodedef>
+
+  <nodegraph name="IMPL_lama_sss_diffusion_vector3" nodedef="ND_lama_sss_diffusion_vector3">
+
+    <clamp name="albedoClamped" type="vector3">
+      <input name="in" type="vector3" interfacename="albedo" />
+      <input name="low" type="float" value="0.0" />
+      <input name="high" type="float" value="1.0" />
+    </clamp>
+
+    <!-- s for a diffuse mean free path: 3.5 + 100 (A - 0.33)^4 -->
+    <subtract name="dmfpOffset" type="vector3">
+      <input name="in1" type="vector3" nodename="albedoClamped" />
+      <input name="in2" type="float" value="0.33" />
+    </subtract>
+    <multiply name="dmfpOffsetSquared" type="vector3">
+      <input name="in1" type="vector3" nodename="dmfpOffset" />
+      <input name="in2" type="vector3" nodename="dmfpOffset" />
+    </multiply>
+    <multiply name="dmfpOffsetFourth" type="vector3">
+      <input name="in1" type="vector3" nodename="dmfpOffsetSquared" />
+      <input name="in2" type="vector3" nodename="dmfpOffsetSquared" />
+    </multiply>
+    <multiply name="dmfpOffsetScaled" type="vector3">
+      <input name="in1" type="vector3" nodename="dmfpOffsetFourth" />
+      <input name="in2" type="float" value="100.0" />
+    </multiply>
+    <add name="dmfpShape" type="vector3">
+      <input name="in1" type="vector3" nodename="dmfpOffsetScaled" />
+      <input name="in2" type="float" value="3.5" />
+    </add>
+
+    <!-- s for a mean free path: 1.85 - A + 7 |A - 0.8|^3 -->
+    <subtract name="mfpOffset" type="vector3">
+      <input name="in1" type="vector3" nodename="albedoClamped" />
+      <input name="in2" type="float" value="0.8" />
+    </subtract>
+    <absval name="mfpOffsetAbs" type="vector3">
+      <input name="in" type="vector3" nodename="mfpOffset" />
+    </absval>
+    <multiply name="mfpOffsetSquared" type="vector3">
+      <input name="in1" type="vector3" nodename="mfpOffsetAbs" />
+      <input name="in2" type="vector3" nodename="mfpOffsetAbs" />
+    </multiply>
+    <multiply name="mfpOffsetCubed" type="vector3">
+      <input name="in1" type="vector3" nodename="mfpOffsetSquared" />
+      <input name="in2" type="vector3" nodename="mfpOffsetAbs" />
+    </multiply>
+    <multiply name="mfpOffsetScaled" type="vector3">
+      <input name="in1" type="vector3" nodename="mfpOffsetCubed" />
+      <input name="in2" type="float" value="7.0" />
+    </multiply>
+    <add name="mfpShapeConstant" type="vector3">
+      <input name="in1" type="vector3" nodename="mfpOffsetScaled" />
+      <input name="in2" type="float" value="1.85" />
+    </add>
+    <subtract name="mfpShape" type="vector3">
+      <input name="in1" type="vector3" nodename="mfpShapeConstant" />
+      <input name="in2" type="vector3" nodename="albedoClamped" />
+    </subtract>
+
+    <switch name="profileShape" type="vector3">
+      <input name="in1" type="vector3" nodename="dmfpShape" />
+      <input name="in2" type="vector3" nodename="mfpShape" />
+      <input name="which" type="integer" interfacename="radiusType" />
+    </switch>
+
+    <!-- The walk's mean exit radius per mean free path: (0.4736 + 0.9414 A) / (1 - 0.6500 A) -->
+    <multiply name="spreadNumeratorSlope" type="vector3">
+      <input name="in1" type="vector3" nodename="albedoClamped" />
+      <input name="in2" type="float" value="0.9414" />
+    </multiply>
+    <add name="spreadNumerator" type="vector3">
+      <input name="in1" type="vector3" nodename="spreadNumeratorSlope" />
+      <input name="in2" type="float" value="0.4736" />
+    </add>
+    <multiply name="spreadDenominatorSlope" type="vector3">
+      <input name="in1" type="vector3" nodename="albedoClamped" />
+      <input name="in2" type="float" value="0.6500" />
+    </multiply>
+    <subtract name="spreadDenominator" type="vector3">
+      <input name="in1" type="vector3" value="1.0, 1.0, 1.0" />
+      <input name="in2" type="vector3" nodename="spreadDenominatorSlope" />
+    </subtract>
+    <divide name="walkSpread" type="vector3">
+      <input name="in1" type="vector3" nodename="spreadNumerator" />
+      <input name="in2" type="vector3" nodename="spreadDenominator" />
+    </divide>
+
+    <!-- 2.5 / (s m) -->
+    <multiply name="shapeSpread" type="vector3">
+      <input name="in1" type="vector3" nodename="profileShape" />
+      <input name="in2" type="vector3" nodename="walkSpread" />
+    </multiply>
+    <divide name="diffusionScale" type="vector3">
+      <input name="in1" type="vector3" value="2.5, 2.5, 2.5" />
+      <input name="in2" type="vector3" nodename="shapeSpread" />
+    </divide>
+
+    <output name="out" type="vector3" nodename="diffusionScale" />
+
+  </nodegraph>
+
   <nodegraph name="IMPL_lama_sss" nodedef="ND_lama_sss">
 
-    <!-- DMFP -->
+    <!-- Radius, in scene units -->
     <multiply name="subsurface_radius_scaled" type="color3">
       <input name="in1" type="color3" interfacename="sssRadius" />
       <input name="in2" type="float" interfacename="sssScale" />
@@ -43,13 +528,81 @@
       <input name="in1" type="color3" nodename="subsurface_radius_scaled" />
       <input name="in2" type="float" interfacename="sssUnitLength" />
     </multiply>
+    <convert name="subsurface_radius_vector" type="vector3">
+      <input name="in" type="color3" nodename="subsurface_multiply_unitlength" />
+    </convert>
+    <convert name="subsurface_albedo_vector" type="vector3">
+      <input name="in" type="color3" interfacename="color" />
+    </convert>
+
+    <!-- Path traced (sssMode 0 and 1). Under the Pixar inversion the radius is a
+         diffuse mean free path, which Lama reads as a medium whose mean free path
+         is radius x k(albedo) x (1 - anisotropy); under Chiang's it is the medium's
+         mean free path. subsurface_bsdf takes a mean free path. -->
+    <lama_sss_dipole name="subsurface_dipole_scale" type="vector3">
+      <input name="albedo" type="vector3" nodename="subsurface_albedo_vector" />
+    </lama_sss_dipole>
+    <subtract name="subsurface_one_minus_anisotropy" type="float">
+      <input name="in1" type="float" value="1.0" />
+      <input name="in2" type="float" interfacename="sssAnisotropy" />
+    </subtract>
+    <multiply name="subsurface_pixar_scale" type="vector3">
+      <input name="in1" type="vector3" nodename="subsurface_dipole_scale" />
+      <input name="in2" type="float" nodename="subsurface_one_minus_anisotropy" />
+    </multiply>
+    <multiply name="subsurface_pixar_radius" type="vector3">
+      <input name="in1" type="vector3" nodename="subsurface_radius_vector" />
+      <input name="in2" type="vector3" nodename="subsurface_pixar_scale" />
+    </multiply>
+    <switch name="subsurface_pathtraced_radius" type="vector3">
+      <input name="in1" type="vector3" nodename="subsurface_pixar_radius" />
+      <input name="in2" type="vector3" nodename="subsurface_radius_vector" />
+      <input name="which" type="integer" interfacename="albedoInversionMethod" />
+    </switch>
+
+    <!-- Diffusion (sssMode 2 and 3): the walk that spreads as far as the profile.
+         Lama's diffusion takes no anisotropy. -->
+    <lama_sss_diffusion name="subsurface_diffusion_dmfp_scale" type="vector3">
+      <input name="albedo" type="vector3" nodename="subsurface_albedo_vector" />
+      <input name="radiusType" type="integer" value="0" />
+    </lama_sss_diffusion>
+    <lama_sss_diffusion name="subsurface_diffusion_mfp_scale" type="vector3">
+      <input name="albedo" type="vector3" nodename="subsurface_albedo_vector" />
+      <input name="radiusType" type="integer" value="1" />
+    </lama_sss_diffusion>
+    <multiply name="subsurface_diffusion_dmfp_radius" type="vector3">
+      <input name="in1" type="vector3" nodename="subsurface_radius_vector" />
+      <input name="in2" type="vector3" nodename="subsurface_diffusion_dmfp_scale" />
+    </multiply>
+    <multiply name="subsurface_diffusion_mfp_radius" type="vector3">
+      <input name="in1" type="vector3" nodename="subsurface_radius_vector" />
+      <input name="in2" type="vector3" nodename="subsurface_diffusion_mfp_scale" />
+    </multiply>
+
+    <switch name="subsurface_walk_radius_vector" type="vector3">
+      <input name="in1" type="vector3" nodename="subsurface_pathtraced_radius" />
+      <input name="in2" type="vector3" nodename="subsurface_pathtraced_radius" />
+      <input name="in3" type="vector3" nodename="subsurface_diffusion_dmfp_radius" />
+      <input name="in4" type="vector3" nodename="subsurface_diffusion_mfp_radius" />
+      <input name="which" type="integer" interfacename="sssMode" />
+    </switch>
+    <convert name="subsurface_walk_radius" type="color3">
+      <input name="in" type="vector3" nodename="subsurface_walk_radius_vector" />
+    </convert>
+    <switch name="subsurface_walk_anisotropy" type="float">
+      <input name="in1" type="float" interfacename="sssAnisotropy" />
+      <input name="in2" type="float" interfacename="sssAnisotropy" />
+      <input name="in3" type="float" value="0.0" />
+      <input name="in4" type="float" value="0.0" />
+      <input name="which" type="integer" interfacename="sssMode" />
+    </switch>
 
     <!-- BRDF -->
     <subsurface_bsdf name="subsurface_bsdf" type="BSDF">
       <input name="weight" type="float" value="1.0" />
       <input name="color" type="color3" interfacename="color" />
-      <input name="radius" type="color3" nodename="subsurface_multiply_unitlength" />
-      <input name="anisotropy" type="float" interfacename="sssAnisotropy" />
+      <input name="radius" type="color3" nodename="subsurface_walk_radius" />
+      <input name="anisotropy" type="float" nodename="subsurface_walk_anisotropy" />
       <input name="normal" type="vector3" interfacename="normal" />
     </subsurface_bsdf>
 
